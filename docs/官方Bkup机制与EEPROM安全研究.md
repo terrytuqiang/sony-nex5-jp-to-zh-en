@@ -130,3 +130,39 @@
 - libAppBackupApi.so: 501658a7ad008d6e5225aea63cca63d5adbef67da1bff6ecea94cad864c1791a
 - libBackupCore.so: 662287060bd4845dbff416f60646230187c92882744027c0cf070d8b430362d6
 - libBackupTable.so: b359a0c9db6a91fbb404a23ffa99f17d2b074fdb693122ddd27bbffa57135642
+
+
+---
+
+## 七、补充验证结论（本轮深入反汇编最新核准，修正早期推测）
+
+以下结论均通过 `.dynsym` 符号表函数地址与重定位后虚表槽位自动对照确认（注意 Itanium C++ ABI 中这些类的 `_ZTV` 符号 `st_value` 起始处包含 `offset_to_top` 与 `typeinfo` 两个头字，对象内的 `vptr` 指向 `_ZTV` 的 `st_value + 8`）：
+
+### 1. `DataTable` 真实虚表槽位（符号名实测对照）
+| 对象 `vptr` 偏移 | 槽位函数 VA | 导出符号名 | 实际功能 |
+|---|---|---|---|
+| `+0x08` | `0x2B4` | `_ZN9DataTable13isValidDataIdEj` | `isValidDataId`（校验 ID 是否存在于 DataTable） |
+| `+0x0C` | `0x2F0` | `_ZN9DataTable13getCategoryIdEj` | `getCategoryId`（`id >> 24`） |
+| `+0x10` | `0x2F8` | `_ZN9DataTable9getOffsetEj` | `getOffset`（`(id >> 8) & 0xFFFF`） |
+| `+0x14` | `0x304` | `_ZN9DataTable7getSizeEj` | `getSize` |
+| `+0x18` | `0x318` | `_ZN9DataTable11getDataKindEj` | `getDataKind`（记录第 5 个 uint32 字段） |
+| `+0x1C` | `0x32C` | `_ZN9DataTable10getBitMaskEj` | `getBitMask`（记录第 4 个 uint32 字段） |
+
+- **修正早期一个槽位偏移偏差**：在 `libAppBackupApi.so` 的 `Bkup_pwrite`（VA `0x83C`）中：
+  - 开头的局部检查函数 `0x1068` 反汇编为读取全局状态结构 `[r1 + 0x30]`（初始化引用计数，位于 BSS 结构基址处），若该计数为 `0` 则返回错误码 `5` 直接退出——**即必须先调用 `Bkup_init` 初始化后才能调用读写**。`0x1068` 返回非零时 `Bkup_pwrite` 把该错误码返回给调用者。
+  - 状态检查通过后，读取全局结构 `[r4 + 4]` 的对象（经核对 `Bkup_init` 中 `str` 存储序列与 BSS 基址一致，确认该对象就是 **`DataTable` 实例**），调用其虚表 `+0xC` 方法（即 `getCategoryId(id)`）。若返回值为 `3` 或 `4`（两个无对应磁盘文件的废弃类别，文件名数组与大小表中类别 `3`、`4` 均为空），则执行 `mvneq r0, #0`（`mvn` 按位取反，返回 **`-1` = `0xFFFFFFFF`**，不是 `0`）拒绝操作。
+  - 对于语言掩码 ID **`0x00120400`**：`getCategoryId` 返回 `0`（不等于 `3` 或 `4`），因此**通过这道类别检查**；随后调用 `CommonMethod::write(id, buf)`（其中 `Bkup_write` 的第二参数是值本身，`Bkup_pwrite` 的第二参数是数据缓冲区指针 `void*`，两者不要混淆）。
+
+### 2. 官方写入链路的完整参数检查与 Shadow 写入顺序（已逐层反汇编确认）
+1. `CommonMethod::write`（`0x1E44`）：先调 `DataTable::isValidDataId`（`vptr+8`）——若 ID 无效返回 `0` 则返回 `-1` 不写；再调 `DataTable::getBitMask`（`vptr+0x1C`），`0x00120400` 的记录中 `bitMask` 字段为 `0`，因此走普通整值写入分支 `writeData`，不走按位写分支 `writeBit`。
+2. `CommonMethod::writeData`（`0x1CC4`）→ `BasicMethod::write`（`0x1680`）：
+   - 第一步调用虚方法 **`BasicMethod::checkParameter(category, offset, size)`**（VA `0x1A38`）：检查 `category < CategoryTable::getCategoryNum()`（9），并检查 **`offset + size <= CategoryTable::getCategorySize(category)`**（防止越界写坏其他参数），不满足则返回 `-1` 拒绝写入；
+   - 检查通过后依次对 `ShadowAccesser` 调用：`getAddr`（`vptr+0x10`）→ `lock`（`vptr+0x14`）→ `memcpy` 写入影子内存 → `markDirty`（`vptr+0x20`）→ `release`（`vptr+0x18`）。**至此官方 `Bkup_write` 只完成了带锁的 Shadow 影子内存写入**。
+3. **落盘持久化由 `Bkup_flush`（`0xCC8` → `Bkup_flush_async`）触发**，经 `CommonMethod::flush` / `BasicMethod::flush` 调用 `FileAccesserMeasures2BattOff` 的文件写入方法（其 `write` 按类别分发到专门的 `writeUser`（`0x1170`）或 `writeDslr`（`0x1294`）内部方法——由索尼自己的代码同时维护对应类别的多份参数/镜像文件与落盘标志）。
+   - **这从代码层面直接证明了**：索尼自己的写盘逻辑本身就分多个内部函数来维护主备/镜像文件（`writeUser`、`writeDslr`、`writeSafely`），外部人工只改其中一个 `.bin` 文件必然破坏其内部一致性设计。
+
+### 3. 已离线构建并静态验证通过的“只读官方 API 探测工具”（未上机）
+为后续安全验证 `Bkup_init`/`Bkup_start`/`Bkup_read` 在机内的行为，已在纯电脑上离线生成并静态验证了最小 ARM 动态 ELF（`bk_probe_readonly.elf`）：
+- **零 libc 依赖**：只依赖 `DT_NEEDED = libAppBackupApi.so`（加载器自动连带加载 `libsonyc.so` 等），通过 `/lib/libsonyld.so` 动态链接，`DF_BIND_NOW` 立即绑定 PLT 外部函数；
+- **绝对只读保证**：经脚本静态断言扫描，全文件所有 `BL` 调用只指向 `Bkup_init`、`Bkup_start`、`Bkup_read` 三个 PLT 桩和内部 hex 打印子程序，所有系统调用 `svc 0` 只使用 `write(4)` 与 `exit_group(248)`——**没有任何写文件、写参数或刷机调用**；
+- 生成器脚本、产物 ELF 和只读参数文件拉取脚本已整理进仓库 [`research/bkup-readonly/`](../research/bkup-readonly/) 目录（附完整说明与 SHA256），供后续经用户授权后安全开展**只读**实测验证使用。

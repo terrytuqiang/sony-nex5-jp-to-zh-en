@@ -1,0 +1,24 @@
+# 官方 Bkup API 与参数存储机制 —— 只读研究工具包（实验研究区）
+
+> ⚠️ **研究性质声明**：本目录是为了继续研究“日版 NEX-5 官方 Bkup 参数接口能否在不触发防篡改保护的前提下安全读写”而建立的实验研究区。**当前所有工具全部是只读设计**（不调用任何备份写函数、不改相机参数、不刷写固件）。在完成充分验证前，请勿将本目录用于任何写入 EEPROM / 参数文件的实验。
+
+## 目录内容
+1. **`build_bk_readonly_elf.py`**：纯 Python 标准库 ARM ELF 生成器（自检部分需要 `capstone`），在电脑上离线生成 `bk_probe_readonly.elf`。
+   - 生成物只动态导入官方 `libAppBackupApi.so` 的 **`Bkup_init`、`Bkup_start`、`Bkup_read`** 三个函数，**不导入任何写参数/刷机/重置函数**；打印输出与退出进程只使用 Linux 内核 `write` 和 `exit_group` 系统调用。
+   - 生成器运行后自动执行严格静态自检：检查 ELF 头/程序头/动态段、PLT 桩与 `.rel.plt` 重定位槽位一一对应、动态符号表名称，扫描全二进制所有 `BL` 目标（只允许跳转到上述 3 个 PLT 桩或内部十六进制打印子程序）以及所有 `svc` 指令（系统调用号只允许 `4`=write、`248`=exit_group）。
+   - 离线重新生成：
+     ```bash
+     python build_bk_readonly_elf.py
+     ```
+2. **`bk_probe_readonly.elf`**：生成器产出的只读 ARM ELF（大小 3,096 字节，**尚未上传相机执行**）。
+   - 设计用途：未来在用户明确同意后，通过正常相机系统下的 root Linux 终端上传到 `/tmp`（内存盘）临时运行，验证索尼官方 `Bkup_init` / `Bkup_start` / `Bkup_read` 调用链在机内能否成功，并读出 `0x00120200`（`LANG_GROUP`）与组 1（`0x00120400`）、组 2（`0x00120800`）语言掩码的原始 uint32 值。
+   - 它对相机不产生任何写入：代码内没有任何写 EEPROM/文件指令，只在 `/tmp` 内存盘运行，进程退出即消失。
+3. **`pull_param_files_ro.py`**：严格串行、只读的参数文件拉取脚本（通过升级模式工具 shell 运行，**绝不刷写固件**）。
+   - 把设置分区 `/dev/nflasha2` 以 **`mount -t vfat -o ro`（只读挂载）** 挂到 `/mnt1`，只列出并下载 `backup/`、`factory/` 下的**普通文件**（绝不下载目录、shell 后台线程彻底退出后再执行 `PULL` 避免 USB 序列号并发冲突），结束后卸载并发送 `EXIT` 正常退出升级模式。
+   - 默认要求终端输入 `YES` 才会执行（非交互脚本调用可加 `--yes` 跳过）。
+   - 运行环境：需要 `pmca`（Sony-PMCA-RE）与 `nex5_lang_common.py`（用环境变量 `NEX5_LANG_COMMON_DIR` 指定其所在目录）。它会临时 `switchMode` 切换相机到升级画面，请确保相机开机连接 USB、电池电量充足、中途不拔线。
+
+## 产物 SHA256
+- `bk_probe_readonly.elf` SHA256：`0e2cc2579f3e73bb75e7e6e042952ce38dd5a8053d123e36f44675b76b9ddfdf`
+
+详细反汇编依据与安全机制结论见主研究文档：[官方 Bkup 机制与 EEPROM 安全研究](../../docs/%E5%AE%98%E6%96%B9Bkup%E6%9C%BA%E5%88%B6%E4%B8%8EEEPROM%E5%AE%89%E5%85%A8%E7%A0%94%E7%A9%B6.md)。
