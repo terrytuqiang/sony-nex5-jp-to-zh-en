@@ -1,0 +1,19 @@
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Local firmware artifacts (63MB binaries belong in Releases, not git)
+firmware-dat/*.dat
+out_firmware/
+Sony-PMCA-RE/
+
+# Secrets / temporary upload state - never commit tokens!
+.gh_token_tmp
+*token*.tmp
+.env
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
