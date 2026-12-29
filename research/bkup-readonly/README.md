@@ -10,9 +10,8 @@
      ```bash
      python build_bk_readonly_elf.py
      ```
-2. **`bk_probe_readonly.elf`**：生成器产出的只读 ARM ELF（大小 3,096 字节，**尚未上传相机执行**）。
-   - 设计用途：未来在用户明确同意后，通过正常相机系统下的 root Linux 终端上传到 `/tmp`（内存盘）临时运行，验证索尼官方 `Bkup_init` / `Bkup_start` / `Bkup_read` 调用链在机内能否成功，并读出 `0x00120200`（`LANG_GROUP`）与组 1（`0x00120400`）、组 2（`0x00120800`）语言掩码的原始 uint32 值。
-   - 它对相机不产生任何写入：代码内没有任何写 EEPROM/文件指令，只在 `/tmp` 内存盘运行，进程退出即消失。
+2. **`bk_probe_readonly.elf`**：生成器产出的只读 ARM ELF（大小 3,096 字节，仅作离线 ELF 构建技术研究留档）。
+   - ⛔ **重要安全警示（切勿上机运行，尤其严禁在升级模式 Updater 下运行）**：后续深入反汇编证实，`Bkup_init` 内部会实例化并启动后台消息线程（`BackupWorker`/`BackupMessageThread`，依赖索尼正常系统的 `/dev/ipcm` 进程间通信环境），影子内存子系统还包含打开 `/dev/mem` 映射共享物理内存的路径。在精简升级模式下运行它曾实测导致 shell 断开与相机 USB SCSI 挂起（需拔电池断电重启恢复，闪存固件与设置未受损）。本工具代码内本身不含任何写 EEPROM/文件指令，但官方库 `Bkup_init` 的副作用使其不适合脱离正常后台环境运行；请仅将其作为纯 Python 生成 ARM ELF 与静态白名单自检的技术参考。
 3. **`pull_param_files_ro.py`**：严格串行、只读的参数文件拉取脚本（通过升级模式工具 shell 运行，**绝不刷写固件**）。
    - 把设置分区 `/dev/nflasha2` 以 **`mount -t vfat -o ro`（只读挂载）** 挂到 `/mnt1`，只列出并下载 `backup/`、`factory/` 下的**普通文件**（绝不下载目录、shell 后台线程彻底退出后再执行 `PULL` 避免 USB 序列号并发冲突），结束后卸载并发送 `EXIT` 正常退出升级模式。
    - 默认要求终端输入 `YES` 才会执行（非交互脚本调用可加 `--yes` 跳过）。

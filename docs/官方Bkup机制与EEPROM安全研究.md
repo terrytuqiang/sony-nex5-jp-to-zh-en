@@ -218,3 +218,63 @@
 1. **绝对不能手动硬改 `Hreg.bin`** 中的 `LANG_GROUP` 或掩码——它们就在 `Preg.bin` 保护段里，手改必触发保护检查。
 2. 要探索“官方原版固件 + 改 EEPROM 配置”，唯一安全可行的道路是**让索尼官方 `Bkup` 引擎自己去处理写入和保护同步**（在只读验证了 `Bkup_init`/`Bkup_start`/`Bkup_read` 在机内正常返回预期值、并查清 `CommonMethod`/`DetectMethod` 写入保护逻辑之后，再慎重评估 `Bkup_write` 对受保护属性是否被允许、以及 `Preg.bin` 是否会由官方流程同步更新）。
 3. 若官方 `Bkup_write` 本身拒绝修改受保护属性（或 `Preg.bin` 只读保护不随 `Bkup_write` 更新），则说明索尼将该语言组锁定为硬件出厂属性，只能通过最小固件补丁放行语言菜单（即当前已在真机完美运行的 `v5.06` 方案），这也是一种干净且有价值的结论。
+
+---
+
+## 九、终极闭环：保护开关实锤、精确保护段表与后台自动恢复机制（路线 2 最终结论）
+
+本节结论全部来自对官方原版 `libBackupCore.so` / `libAppBackupApi.so` 的精确符号级反汇编，并**逐字节用本机只读拉取的真实参数文件交叉验证通过**（验证脚本纯离线运行，未向相机写入任何数据）。
+
+### 1. 保护开关位置与真机当前状态：`Preg.bin[0] == 1`（保护开启中）
+- 反汇编 `getProtectionFlgv`（`libBackupCore.so` VA `0x3E10`）与 `setProtectionFlgb`（VA `0x40A4`）证实：二者通过 `backupFileRead` / `backupFileWrite` 读写的文件指针取自 GOT 槽 `0x124E8`，该槽经重定位后指向字符串 **`"/boot/factory/Preg.bin"`**，读写的正是 **`Preg.bin` 文件偏移 `0` 处的 1 个字节（保护开关标志）**。`DetectMethod::getProtectionState`（VA `0x3E6C`）将该字节非零归一化为 `1`。
+- **真机拉取的 `factory/Preg.bin` 第 0 字节实测值 = `0x01`** → 证明本机 **参数防篡改保护当前确实处于开启状态**。这也直接解释了此前通过 Senser `BKRD` 直读部分受保护备份属性时返回 `error 128`（`Protection enabled`）的原因。
+
+### 2. `Preg.bin` 精确保护段表（2 个区段，均经真机文件逐字节 100% 吻合验证）
+反汇编 `DetectMethod::makeMirrorData`（VA `0x4114`）与 `DetectMethod::recoverData`（VA `0x3E88`）中的循环结构（`ldmda r5, {r1, r2, r4}` 步长 `0xC` 遍历 3 字三元组 `(category, offset, size)`）并读取静态表地址 `0x4824`（经 PIC 偏移 `0x12340 + 0xFFFF24E4` 计算），得到**精确的 2 个保护三元组**：
+
+| 区段 | 三元组 `(category, offset, size)` | 对应文件与区间 | 存放于 `Preg.bin` 的位置 | 真机实测逐字节比对 |
+|---|---|---|---|---|
+| 区段 0 | `(0x0, 0x1200, 0x100)` | `Hreg.bin[0x1200 : 0x1300]`（256 字节） | `Preg.bin[0x10 : 0x110]` | **256 / 256 字节 100% 相等** |
+| 区段 1 | `(0x6, 0x1F00, 0x10)` | `Asys.bin[0x1F00 : 0x1F10]`（16 字节，实测内容 `10 ff ff ff ff ff ff ff ff ff ff ff ff ff ff`） | `Preg.bin[0x110 : 0x120]` | **16 / 16 字节 100% 相等** |
+
+- `Preg.bin` 总长 1,040 字节 = **16 字节头（含第 0 字节保护标志 `0x01`）+ 1,024（`0x400`）字节镜像数据区**（其中前 272 字节有效存放上述 2 个保护段，与 `compareMirrorData`/`makeMirrorData` 每次按段累加缓冲偏移 `r7`/`r8` 的逻辑一致）。
+- **语言组参数 `LANG_GROUP`（`Hreg.bin` 偏移 `0x1202`）与全部 5 个语言组掩码（`0x1204`–`0x1217`）100% 位于区段 0 内部。**
+
+### 3. 防篡改检测、自动触发点与恢复覆盖机制（反汇编实锤）
+1. **比对函数 `DetectMethod::compareMirrorData`（VA `0x3F64`）**：
+   - 用 `backupFileRead(Preg.bin, offset=0x10, size=0x400)` 读入 `Preg` 镜像数据；
+   - 按上述 2 个三元组，通过 `FileAccesser` 虚表 `+0x14`（`read`）读取参数当前数据，逐段调用 **`memcmp`** 与 `Preg` 基准比对；
+   - 任一区段不一致即返回 **`mvn r0, #0x4f` = `-80`（`0xFFFFFFB0`）**，表示检测到篡改（falsification）。
+2. **检测入口 `detectFalsification`（VA `0x4078`）与保护处理入口 `protectionProcess`（VA `0x3F38`）**：
+   - 二者第一步都调 `getProtectionState()`；若保护未开启（标志为 0）则直接返回不做任何事；
+   - **若保护开启（本机即为开启）**：`detectFalsification` 尾部跳转执行 `compareMirrorData`；`protectionProcess` **尾部直接跳转执行 `recoverData`**。
+3. **恢复覆盖 `DetectMethod::recoverData`（VA `0x3E88`）**：
+   - 从 `Preg.bin` 偏移 `0x10` 读出 1,024 字节基准数据，按上述 2 个三元组依次调用 **`BasicMethod::write(this, category, offset, size, data_buf)`**（`0x3EF4` 处 `bl 0x1680`）——**把 `Preg.bin` 里保存的出厂基准值强行写回参数存储区（覆盖掉任何外部或 API 改动）**。`r7` 源缓冲指针每轮按段大小 `r4` 累加（`0x3EFC: add r7, r7, r4`），与镜像布局完全自洽。
+4. **`Preg.bin` 基准只在 `protectionOn` 生成一次，日常 `Bkup_write` 绝不更新它**：
+   - 全库直接调用扫描证实：`makeMirrorData`（VA `0x4114`，负责重新读取当前参数并写回 `Preg.bin` 镜像数据区）**在整个库中唯一的调用点是 `0x4240`，位于 `DetectMethod::protectionOn`（`0x41E0`–`0x4257`）内部**；
+   - `protectionOn` 的执行流程为：检查当前未处于保护状态 → 对全部 9 个类别执行 `BasicMethod::flush` 落盘 → 调用 `makeMirrorData` 生成新 `Preg` 基准 → 尾跳 `setProtectionFlgb(1)` 写入保护标志 `1`；
+   - `protectionOff`（VA `0x40F0`）只把保护标志写为 `0`，不重写基准；普通的 `Bkup_write` / `Bkup_pwrite` / `CommonMethod::write` / `FileAccesserMeasures2BattOff::write` / `Bkup_flush` 链路中**均无任何更新 `Preg.bin` 镜像数据或保护标志的调用**。索尼的 `protectionOn`/`protectionOff` 属于受 HASP 权限体系保护的售后级操作（本机 `factory/.hasp` 文件存在，未授权调用会被权限机制拒绝）。
+5. **后台线程自动触发点（`libAppBackupApi.so` 精确调用点扫描）**：
+   - 在正常相机 Linux 系统运行期间（`stgsrv` / 备份工作线程活动），防篡改检测与恢复**无需外部程序手动调用，由索尼自己的后台线程自动执行**：
+     - `BackupWorker::handleTimeout`（后台超时定时器处理）在 VA **`0x124C`** 自动调用 `DetectMethod::detectFalsification`（触发 `compareMirrorData` 比对）；
+     - `BackupWorker::handleMessage`（处理备份消息）在 VA **`0x1178`** 调用 `DetectMethod::protectionProcess`（保护开启时触发 `recoverData` 恢复覆盖）；
+     - `BackupWatcher::executeEvent`（处理备份事件）在 VA **`0x1698`** 同样调用 `DetectMethod::protectionProcess`。
+   - 导出 API 中也提供 `Bkup_detectFalsification`（VA `0xE4C`）与 `Bkup_recoverFalsification`（VA `0xF08`，直接调用 `DetectMethod::recoverData`）供系统显式调用。
+
+### 4. 路线 2 的最终科学结论
+基于以上反汇编与真机文件双重铁证，我们可以对“日版 NEX-5 能否通过改 EEPROM/官方 Bkup API 解锁多语言”给出**确定性的最终回答**：
+
+1. **手动改文件不可行**：直接改 `Hreg.bin` 的 `LANG_GROUP`（`0x1202`）或组掩码（`0x1204` 等），不仅破坏 `.bin`/`.bak` 镜像一致性、绕过影子内存导致被覆盖，而且改的是 `Preg.bin` 区段 0 明确保护的字节，必然被 `compareMirrorData` 判为篡改（`-80`）并遭 `recoverData` 自动恢复或触发保护。
+2. **绕开保护锁硬写也不安全**：语言区段处于已开启的 `Preg` 保护之下，硬改会触发后台自动恢复覆盖与保护锁风险。
+3. **即使调用索尼官方 `Bkup_write` API 修改 `LANG_GROUP` 或组掩码，同样会被后台自动还原**：因为 `Bkup_write` + `Bkup_flush` 只更新参数文件（`Hreg.bin` 等）和它的 `.bak` 副本，**不会重新生成 `Preg.bin` 中的保护基准**；在保护标志为 `1` 的本机上，写入生效后，索尼自己的后台 `BackupWorker`/`BackupWatcher` 线程会在下一次超时定时器（`detectFalsification`）或备份消息/事件（`protectionProcess`）处理时检测到 `Hreg[0x1200:0x1300]` 与 `Preg` 基准不符，随即通过 `recoverData` **把 `LANG_GROUP` 等保护字节恢复回出厂值（日版组 `1`）**。除非拥有索尼售后 HASP 密码先执行 `protectionOff`、修改后再 `protectionOn` 重设基准——而这属于厂商售后授权范畴，不具备普通用户可操作性，也不应强闯。
+4. **由此反证：`v5.06`（12 字节最小固件解锁）是这台机器最优、最安全、唯一稳定的方案**：
+   - 它**完全不修改 `Preg` 保护段内的任何 EEPROM 字节**，`Hreg[0x1200:0x1300]` 与 `Preg.bin` 基准永远保持 100% 一致，因此**后台防篡改自检永远通过、永不触发恢复覆盖**；
+   - 它只让程序里的 `is_lang_in_group` / `count_lang_in_group` 返回全语言掩码，从而把**官方原生的语言选择菜单**显示出来；
+   - 用户每次切换语言时，修改的是 **`LANGUAGE`（当前语言编号）这一普通用户设置参数**（不在 `Preg` 保护区段内），且保存动作完全由**索尼官方菜单流程**经官方库与影子内存完成——这正是真机实测切换自如、断电记忆、字库自动匹配、中文清晰无方框且长期稳定的根本原因。
+
+> 研究 2 至此完成了从“怀疑 EEPROM 加密”到“破解 `Preg` 防篡改基准与自动恢复闭环”的完整科学探索。它虽未导向“改 EEPROM”的替代刷法，但以确凿的代码与数据证据证明了现有最小固件补丁方案的正确性，也为所有后来者留下了完整的避坑地图。
+
+### 5. 关于机内只读 ELF（`bk_probe_readonly.elf`）的重要安全勘误
+- 后续深入反汇编 `Bkup_init` 发现：它除实例化 `CommonMethod`/`FileAccesser`/`ShadowAccesser` 外，还会**创建并初始化后台消息工作线程（`BackupWorker`，内部使用 `/dev/ipcm` 进程间通信）**，且影子内存子系统包含通过 `/dev/mem` 映射共享物理内存的路径（`ShadowAccesser::createSharedArea`）。
+- **实测教训**：在索尼精简的**升级模式（Updater）**下运行调用 `Bkup_init` 的 ELF，会因缺少正常拍摄系统的后台消息/守护环境而导致升级 shell 通道断开、相机 USB SCSI 停止响应，必须断电（拔电池）重启才能恢复（闪存固件与用户语言设置不受影响）。
+- 因此，`research/bkup-readonly/bk_probe_readonly.elf` **已被明确标记为“禁止在升级模式（Updater）下运行，仅作离线 ELF 构建技术研究留档”**。本研究后续也未再对相机做任何写入，路线 2 的全部核心结论均通过安全的只读文件拉取与离线反汇编交叉验证完成。
