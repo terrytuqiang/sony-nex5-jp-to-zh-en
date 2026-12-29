@@ -5,6 +5,7 @@
    https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/tag/v1.0.0
 
 2. 默认文件名请保持不变，一键 .bat 会在这里自动寻找：
+   - NEX-5_AllLang_MultiLanguage_v5.06_patched.dat       （全语言自由切换固件 v5.06，可在菜单内切换中/英/日等多国语言，推荐）
    - NEX-5_zh-CN-native_v5.03_patched.dat               （简体中文固化固件 v5.03，主推）
    - NEX-5_J1-to-EN_v5.01_patched.dat                   （英文固件 v5.01）
    - NEX-5_EN_v5.09_rollback_patched.dat                （英文回滚包 v5.09，用于覆盖中文 5.03）

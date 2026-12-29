@@ -5,7 +5,11 @@
 ## What is this?
 This project provides offline-verified firmware patches and tools to permanently switch the menu language of the **Japanese domestic model Sony NEX-5 (1st generation, 2010, non-touchscreen APS-C mirrorless camera)** from Japanese to **Simplified Chinese (with proper GB18030 font mapping)** or **English**, plus an official-content Japanese recovery package.
 
-Verified on real hardware: factory `3.01` (`Ver.03`) -> English `5.01` -> Simplified Chinese `5.03` (clean glyphs, zero tofu boxes). Survives power loss, battery removal, and factory `Reset`.
+Verified on real hardware: factory `3.01` (`Ver.03`) -> English `5.01` -> Simplified Chinese `5.03` -> **Multi-language `v5.06`**. All three goals verified by the owner on LCD:
+- **Multi-language `v5.06` (new, recommended)**: unlocks Sony native `Language` menu so you can switch freely between 简体中文 / English / 日本語 etc. inside the camera menu (no PC needed after flashing). Keeps official language tables and per-language font auto-selection intact; only 12 bytes changed in `main` to feed an all-enabled language mask `0x01FFFFFF` to `is_lang_in_group` / `count_lang_in_group`. Verified: Chinese crisp without tofu boxes, English also switches and displays properly. (First boot may be Japanese because the stored `LANGUAGE` param was JP: `MENU -> セットアップ -> 言語 -> 简体中文`.)
+- **Fixed ZH `5.03` / Fixed EN `5.01`**: lock UI permanently to one language (survives power loss and factory `Reset`).
+
+Build the multi-language firmware offline: `python scripts/build_firmware.py --mode multilang --official-exe NEX-5V5_Update1112a_Sony_official_updater.exe` (byte-identical to Release).
 
 ## Compatibility — Read Before Flashing!
 - **Designed for and tested on: Japanese domestic `NEX-5` (1st gen, non-touch)**, USB `Product code 0032820400`, FDAT `model=0x10300205`.
@@ -16,7 +20,8 @@ Verified on real hardware: factory `3.01` (`Ver.03`) -> English `5.01` -> Simpli
 
 | File | Purpose | Version | SHA256 |
 |---|---|---|---|
-| [NEX-5_zh-CN-native_v5.03_patched.dat](https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/download/v1.0.0/NEX-5_zh-CN-native_v5.03_patched.dat) | Native Simplified Chinese + GB18030 font patch | 5.03 | `20e7655a303921a37f473680ce90832301ee19d84eb0c2a8009dee761d084913` |
+| [NEX-5_AllLang_MultiLanguage_v5.06_patched.dat](https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/download/v1.0.0/NEX-5_AllLang_MultiLanguage_v5.06_patched.dat) | **Multi-language selectable build (recommended for most users: native Language menu with ZH / EN / JP etc.)** | 5.06 | `6b204471f189317f2e0a10ad00898cda587f5401745cfa22a83e7293ec265604` |
+| [NEX-5_zh-CN-native_v5.03_patched.dat](https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/download/v1.0.0/NEX-5_zh-CN-native_v5.03_patched.dat) | Fixed Simplified Chinese + GB18030 font patch (locked to ZH) | 5.03 | `20e7655a303921a37f473680ce90832301ee19d84eb0c2a8009dee761d084913` |
 | [NEX-5_J1-to-EN_v5.01_patched.dat](https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/download/v1.0.0/NEX-5_J1-to-EN_v5.01_patched.dat) | Classic permanent English patch (Someone1.00 equivalent logic) | 5.01 | `d269c7ff83bd8e4b6793f8e9afe92a0e42c4d2fcedff432c5865f9b80f62fcf4` |
 | [NEX-5_EN_v5.09_rollback_patched.dat](https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/download/v1.0.0/NEX-5_EN_v5.09_rollback_patched.dat) | English patch with higher version `5.09` (to overwrite ZH `5.03`) | 5.09 | `29c59e6073b2227d66f47464cbfd09440b6b721a52cb7b4ae28266de19597f3f` |
 | [NEX-5_JP-recovery_official_content_v5.32.dat](https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/download/v1.0.0/NEX-5_JP-recovery_official_content_v5.32.dat) | 100% official original program bytes, version raised to `5.32` to overwrite lower versions | 5.32 | `4d0f8cc3913a960b437814d666e2b56492a400187b0f1d47968952f117bc845a` |

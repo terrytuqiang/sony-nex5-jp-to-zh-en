@@ -50,6 +50,13 @@ KEY = bytes.fromhex("8de5a856d2ee76e06c45dd9f5712c63a0adb05c1af808fc3977b2187752
 FDAT_HDR_SIZE = 512
 MASTER_LANG_TABLE_OFF = 0x00DCB198
 FONT_SELECTOR_INSTR_OFF = 0x207F58   # VA 0x20FF58 in .text (delta VA - file offset = 0x8000)
+# Multi-language unlock patch locations in main (.text segment, VA = file offset + 0x8000):
+#   is_lang_in_group   (VA 0x10D258): call site of Bkup_read at VA 0x10D2C0 (file 0x1052C0)
+#   count_lang_in_grp  (VA 0x10D508): call site of Bkup_read at VA 0x10D56C (file 0x10556C)
+#   shared literal pool word at VA 0x10D748 (file 0x105748), originally Backup ID 0x00120400 (LANG_GROUP=1 mask).
+ML_LIT_POOL_OFF = 0x00105748
+ML_PATCH_SITE1_OFF = 0x001052C0
+ML_PATCH_SITE2_OFF = 0x0010556C
 EN_LANG_PTR = 0x00DA3A18
 ZH_LANG_PTR = 0x00DB5618
 DAT_MAGIC = b"\x89UFU\r\n\x1a\n"
@@ -226,6 +233,24 @@ def build_variant(mode, dec, tar_orig, main_orig, orig_chunks, version_minor=Non
         ver_minor = 0x03
         filename = "NEX-5_zh-CN-native_v5.03_patched.dat"
         expected_sha = "20e7655a303921a37f473680ce90832301ee19d84eb0c2a8009dee761d084913"
+    elif mode == "multilang":
+        # Multi-language selectable firmware: keep ALL 25 language table pointers and the font selector
+        # 100% official (so native UI picks the right font automatically: ZH->GB18030, EN->Latin, JP->JP...),
+        # and only make is_lang_in_group() and count_lang_in_group() use a fixed all-25-languages mask 0x01FFFFFF
+        # instead of reading the EEPROM group-1 mask (which on J1 contains only Japanese -> hides menu).
+        m_new = bytearray(main_orig)
+        assert struct.unpack_from("<I", m_new, ML_LIT_POOL_OFF)[0] == 0x00120400
+        struct.pack_into("<I", m_new, ML_LIT_POOL_OFF, 0x01FFFFFF)  # low 25 bits set = 25 languages enabled
+        # VA 0x10D2C0 -> ldr r0, [pc, #0x480] (0x10D2C0 + 8 + 0x480 = 0x10D748)
+        assert struct.unpack_from("<I", m_new, ML_PATCH_SITE1_OFF)[0] == 0xEBFEC9A5
+        struct.pack_into("<I", m_new, ML_PATCH_SITE1_OFF, 0xE59F0480)
+        # VA 0x10D56C -> ldr r0, [pc, #0x1D4] (0x10D56C + 8 + 0x1D4 = 0x10D748)
+        assert struct.unpack_from("<I", m_new, ML_PATCH_SITE2_OFF)[0] == 0xEBFEC8FA
+        struct.pack_into("<I", m_new, ML_PATCH_SITE2_OFF, 0xE59F01D4)
+        tar_new = replace_main_in_tar(tar_orig, bytes(m_new))
+        ver_minor = 0x06
+        filename = "NEX-5_AllLang_MultiLanguage_v5.06_patched.dat"
+        expected_sha = "6b204471f189317f2e0a10ad00898cda587f5401745cfa22a83e7293ec265604"
     elif mode == "en":
         m_new = bytearray(main_orig)
         for i in range(1, 10):
@@ -282,7 +307,7 @@ def build_variant(mode, dec, tar_orig, main_orig, orig_chunks, version_minor=Non
 
 def main():
     ap = argparse.ArgumentParser(description="Offline pure-stdlib builder for NEX-5 JP -> ZH / EN patched firmware.")
-    ap.add_argument("--mode", default="all", choices=["all", "zh", "en", "en509", "recovery", "official"])
+    ap.add_argument("--mode", default="all", choices=["all", "multilang", "zh", "en", "en509", "recovery", "official"])
     ap.add_argument("--official-exe", help="Sony official NEX-5V5_Update1112a.exe")
     ap.add_argument("--official-dat", help="Official unmodified 5.00 firmware.dat (alternative input)")
     ap.add_argument("--out-dir", default="./out_firmware", help="Output directory")
@@ -317,7 +342,7 @@ def main():
 
     if args.version_minor is not None and args.mode == "all":
         raise SystemExit("Please specify a single --mode (zh / en / en509 / recovery) together with --version-minor.")
-    modes = ["zh", "en", "en509", "recovery", "official"] if args.mode == "all" else [args.mode]
+    modes = ["multilang", "zh", "en", "en509", "recovery", "official"] if args.mode == "all" else [args.mode]
     os.makedirs(args.out_dir, exist_ok=True)
     for m in modes:
         fn, dat, sha, sum_ok = build_variant(m, dec, tar_orig, main_orig, orig_chunks, version_minor=args.version_minor)

@@ -3,7 +3,12 @@
 > **前人栽树，后人乘凉。** 本项目面向**日本国内版索尼初代微单 `NEX-5`**（机身铭牌型号 `NEX-5`，无后缀），提供已在真机实测成功的**原生简体中文固化固件**、**永久英文固件**、**索尼官方日文原版恢复包**、纯 Python 标准库离线固件生成器、安全刷写脚本、Windows 一键刷机批处理、USB 驱动与详尽的中文原理及排错文档。
 
 - 🌐 English README: [README.en.md](README.en.md)
-- 📦 固件与官方底包下载页（Release v1.0.0）：[https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/tag/v1.0.0](https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/tag/v1.0.0)
+- 📦 固件与官方底包下载页（Release）：[https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/tag/v1.0.0](https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/tag/v1.0.0)
+
+> 🌟 **不知道选哪个固件？看这里（三种都已真机实测通过）**：
+> - **想随时切换中文/英文/日文等多国语言 → 首选「全语言自由切换版 `v5.06`」（新增，主推）**：解锁索尼原厂语言菜单，相机里自带【语言 / Language】选项，点选即换、自动匹配对应字库（中文清晰无方框，英文/日文也正常），断电记住选择。
+> - **只想一开机就永远是简体中文（防别人乱改） → 选「锁死中文 `v5.03`」**：25 个语言槽全固定中文，Reset 也不变。
+> - **只想永久英文菜单 → 选「锁死英文 `v5.01`」**：经典永久英文。
 - 📚 深入阅读：[固件修改字节对照表](docs/%E5%9B%BA%E4%BB%B6%E4%BF%AE%E6%94%B9%E5%AD%97%E8%8A%82%E5%AF%B9%E7%85%A7%E8%A1%A8.md)（精确到改了哪几个字节） · [原理与逆向细节](docs/%E5%8E%9F%E7%90%86%E4%B8%8E%E9%80%86%E5%90%91%E7%BB%86%E8%8A%82.md) · [刷写与驱动排错指南](docs/%E5%88%B7%E5%86%99%E4%B8%8E%E9%A9%B1%E5%8A%A8%E6%8E%92%E9%94%99%E6%8C%87%E5%8D%97.md) · [驱动说明](drivers/README-%E9%A9%B1%E5%8A%A8%E8%AF%B4%E6%98%8E.md)
 
 ---
@@ -35,6 +40,13 @@
 2. 英文 `5.01` → 刷入**原生简体中文 `5.03`**：相机屏幕菜单全部变为**简体中文**，作者肉眼验收确认 **“中文很好，没有方框”**，电脑只读核验 `FW_VERSION = ('5.03', '0.00')`。
 3. **断电与恢复出厂均保持**：补丁直接写入固件主程序 `main`（ELF 可执行文件）内部，不依赖运行内存参数。换电池、彻底断电、甚至在菜单里执行 `设置 → 初始化/Reset` 恢复出厂后，依然是中文（或英文）。
 4. **汉字不缺字、无方框**：中文补丁同时把字体加载器强制指向固件自带的 **GB18030 中文字体 `NewSansMTGB18030`**（16,425 字形），而非日文字体（日文字体在中文菜单表中有 376 个字符缺字模，这是早期直接改语言参数出现满屏方框的根本原因）。
+5. **全语言自由切换版 `v5.06` 也已真机验收通过**：在英文/中文基础上换刷 `v5.06` 后，相机菜单里原生出现了【语言 / Language（言語）】菜单，可列出中文、English、日本語等多种语言；作者亲眼切换验收确认：**中文清晰无方框，英文也能正常切换显示！** 原理见下方说明。
+
+### ✨ 全语言自由切换版 `v5.06` 是怎么做到自由换语言的？（简述）
+
+- 索尼固件其实内置了全部 25 种语言的文字表和按语言自动配字库的表（`0`→英文/拉丁字库、`1`→日文字库、`8`/`11`→GB18030 中文字库、`12`→韩文字库等），但机身参数里有个 `LANG_GROUP`（语言组，`165` 号参数），日版默认 `1`（J1 日本组），对应的语言掩码只启用了日语——**可选语言少于 2 种时，系统就自动隐藏语言菜单**。
+- 之前的 `5.03`/`5.01` 固件为了“强制一种语言”，把语言表指针改了；全语言版 **`v5.06` 把语言表指针和字库选择指令 100% 恢复成索尼官方原版**，让索尼原厂代码负责文字和字体搭配，**只改了 `main` 里 12 个字节**：让语言列表的“过滤判断函数”和“数量统计函数”固定使用一个全 25 位开启的语言掩码 `0x01FFFFFF`，不再去 EEPROM 读那个只有日语的日版掩码。
+- 效果：菜单项数量变成 25（远大于 2），语言菜单自动出现；用户用原厂菜单点选语言时，走的也是索尼原厂设置提交流程（持久写入 + 触发语言变更事件重载对应字库）。精确字节表见 [固件修改字节对照表](docs/%E5%9B%BA%E4%BB%B6%E4%BF%AE%E6%94%B9%E5%AD%97%E8%8A%82%E5%AF%B9%E7%85%A7%E8%A1%A8.md)。
 
 > ℹ️ **一个小现象提前说明（不是故障）**：
 > - 中文补丁把 25 个语言表槽位全部指向简体中文表。因此如果你进入菜单里的“语言 / Language”切换页，会看到列表里的各语言名称也显示成了中文表对应项的文字，而且**无论选哪一项，界面都还是中文**。
@@ -48,7 +60,8 @@
 
 | 文件直链（点击下载） | 用途说明 | 内部版本 | 大小 (字节) |
 |---|---|---|---|
-| [NEX-5_zh-CN-native_v5.03_patched.dat](https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/download/v1.0.0/NEX-5_zh-CN-native_v5.03_patched.dat) | **简体中文固化固件（主推，真机验收无方框）** | `5.03` | 63,391,112 |
+| [NEX-5_AllLang_MultiLanguage_v5.06_patched.dat](https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/download/v1.0.0/NEX-5_AllLang_MultiLanguage_v5.06_patched.dat) | **全语言自由切换版（新增推荐：菜单可切换中/英/日等多国语言）** | `5.06` | 63,391,112 |
+| [NEX-5_zh-CN-native_v5.03_patched.dat](https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/download/v1.0.0/NEX-5_zh-CN-native_v5.03_patched.dat) | **简体中文固化固件（锁死中文，真机验收无方框）** | `5.03` | 63,391,112 |
 | [NEX-5_J1-to-EN_v5.01_patched.dat](https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/download/v1.0.0/NEX-5_J1-to-EN_v5.01_patched.dat) | **英文固化固件（经典永久英文，真机验收）** | `5.01` | 63,391,112 |
 | [NEX-5_EN_v5.09_rollback_patched.dat](https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/download/v1.0.0/NEX-5_EN_v5.09_rollback_patched.dat) | **英文高版本包**（用于从中文 `5.03` 升版覆盖回英文） | `5.09` | 63,391,112 |
 | [NEX-5_JP-recovery_official_content_v5.32.dat](https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/download/v1.0.0/NEX-5_JP-recovery_official_content_v5.32.dat) | **官方日文原版恢复包**（`main` 100% 官方原版字节，仅抬高版本号以便覆盖） | `5.32` | 63,391,112 |
@@ -58,6 +71,7 @@
 ### SHA256 校验值（下载后请核对，确保文件完整未损坏）
 
 ```text
+6b204471f189317f2e0a10ad00898cda587f5401745cfa22a83e7293ec265604  NEX-5_AllLang_MultiLanguage_v5.06_patched.dat
 20e7655a303921a37f473680ce90832301ee19d84eb0c2a8009dee761d084913  NEX-5_zh-CN-native_v5.03_patched.dat
 d269c7ff83bd8e4b6793f8e9afe92a0e42c4d2fcedff432c5865f9b80f62fcf4  NEX-5_J1-to-EN_v5.01_patched.dat
 29c59e6073b2227d66f47464cbfd09440b6b721a52cb7b4ae28266de19597f3f  NEX-5_EN_v5.09_rollback_patched.dat
@@ -114,9 +128,10 @@ Get-FileHash .\NEX-5_zh-CN-native_v5.03_patched.dat -Algorithm SHA256
 
 | 当前相机版本 | 可直接刷入（版本更高，无障碍） | 不能直接刷入（版本更低会被拦截） |
 |---|---|---|
-| `3.01` 或官方 `5.00` | 中文 `5.03`、英文 `5.01`、英文 `5.09`、日文恢复 `5.32` | — |
-| 英文 `5.01` | 中文 `5.03`、英文 `5.09`、日文恢复 `5.32` | 英文 `5.01`（同版本）、官方 `5.00` |
-| **中文 `5.03`（默认推荐状态）** | **英文 `5.09`、日文恢复 `5.32`** | 中文 `5.03`、英文 `5.01`、官方 `5.00` |
+| `3.01` 或官方 `5.00` | 全语言 `5.06`、中文 `5.03`、英文 `5.01`、英文 `5.09`、日文恢复 `5.32` | — |
+| 英文 `5.01` | 全语言 `5.06`、中文 `5.03`、英文 `5.09`、日文恢复 `5.32` | 英文 `5.01`（同版本）、官方 `5.00` |
+| 锁死中文 `5.03` | **全语言 `5.06`（可直升换成自由切换版）**、英文 `5.09`、日文恢复 `5.32` | 中文 `5.03`、英文 `5.01` |
+| 全语言 `5.06` | 英文 `5.09`、日文恢复 `5.32`（**日常换语言直接进菜单点选即可，无需刷机**） | 中文 `5.03`、英文 `5.01`、全语言 `5.06`（同版本） |
 | 英文 `5.09` | 日文恢复 `5.32`（或用 `--version-minor` 生成更高版本中文包） | 中文 `5.03`、英文 `5.01`/`5.09` |
 | 日文恢复 `5.32` | 用 `--version-minor 33`（或更大）自生成的中文/英文包 | 中文 `5.03`、英文 `5.01`/`5.09`、日文恢复 `5.32` |
 
@@ -180,8 +195,9 @@ Get-FileHash .\NEX-5_zh-CN-native_v5.03_patched.dat -Algorithm SHA256
    - 按提示把要刷的 `.dat` 拖上去或输入路径回车。看到 `checkGuard PASSED!` 和 `Pre-check succeeded; NOTHING was written to flash.` 就说明电量、机型、版本号全部合格（这一步**绝不会写任何固件**）。
 
 #### 第 4 步：双击对应刷机 `.bat`，输入 `YES` 开刷
-`scripts/windows-oneclick/` 下的 4 个刷机脚本：
-- `1_刷入简体中文_v5.03(需满电+输YES).bat` → 刷中文 `5.03`
+``scripts/windows-oneclick/` 下的刷机脚本（含新增全语言版）：
+- `6_刷入全语言自由切换版_v5.06(可切换中日英等语言).bat` → **刷全语言自由切换版 `v5.06`（推荐想自由切语言的用户）**
+- `1_刷入简体中文_v5.03(需满电+输YES).bat` → 刷锁死中文 `5.03`
 - `2_刷入英文固件_v5.01(需满电+输YES).bat` → 刷英文 `5.01`
 - `3_回滚英文菜单_v5.09(从中文v5.03升版回滚需满电).bat` → 中文 `5.03` 刷回英文用
 - `4_回滚日文官方原版_v5.32恢复包(需满电+输YES).bat` → 恢复官方日文原版用
@@ -238,8 +254,11 @@ python scripts/flash_firmware.py firmware-dat/NEX-5_zh-CN-native_v5.03_patched.d
 1. 准备好索尼官方升级器 `NEX-5V5_Update1112a.exe`（可从第三节 Release 下载，也可自己从索尼官网存档找；脚本会强制核对它的 SHA256 为 `f92857e0...`，不对就拒绝执行）。
 2. 运行：
    ```bash
-   # 一次生成全部 5 个标准固件到 ./out_firmware：
+   # 一次生成全部 6 个标准固件到 ./out_firmware（含全语言 multilang）：
    python scripts/build_firmware.py --mode all --official-exe NEX-5V5_Update1112a_Sony_official_updater.exe --out-dir ./out_firmware
+
+   # 单独生成全语言自由切换固件 v5.06：
+   python scripts/build_firmware.py --mode multilang --official-exe NEX-5V5_Update1112a_Sony_official_updater.exe --out-dir ./out_firmware
 
    # 或只生成中文固件：
    python scripts/build_firmware.py --mode zh --official-exe NEX-5V5_Update1112a_Sony_official_updater.exe
