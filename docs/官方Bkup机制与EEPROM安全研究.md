@@ -1,0 +1,132 @@
+# 官方 Bkup 机制与 EEPROM 安全研究（研究笔记 · 持续更新）
+
+> **写作背景**：本项目在实现“日版 NEX-5 改中文”时，曾深入研究“不修改固件代码、直接修改机身 EEPROM（持久参数）来解锁多语言”的可行性。本文记录所有**已经通过反汇编或真机测试证实**的结构与安全机制，解释**为什么绕开系统硬写 EEPROM 参数文件有真实风险**，并为后续有兴趣的朋友指出**相对安全的官方 API 研究方向**。
+> ⚠️ **本文仅为逆向研究记录，不提供未经验证的 EEPROM 写入教程。在未充分验证官方 API 行为前，请勿强行改写相机参数文件。**
+
+---
+
+## 一、这台机器的“EEPROM / 持久参数”到底是什么？
+
+- 硬件存储位置：内置闪存上的独立设置分区，块设备节点为 `/dev/nflasha2`（vfat 文件系统）。在正常相机系统里挂载于 `/boot`；在升级模式（updater shell）下手动挂载即可只读访问。
+- 分区目录结构（真机只读挂载实测 `ls` 输出）：
+  - `backup/` 目录（用户运行参数存放处）
+  - `factory/` 目录（出厂默认参数存放处）
+  - 其他目录/文件：`accy`、`cas`、`dsc`、`etc`、`gps`、`updater`、`suspend` 等。
+- 底层存取库：参数由索尼官方备份库管理——
+  - `0800_appli/usr/lib/libAppBackupApi.so`：上层 C 接口库（导出 `Bkup_init`、`Bkup_start`、`Bkup_read`、`Bkup_write`、`Bkup_pread`、`Bkup_pwrite`、`Bkup_flush`、`Bkup_reset`、`Bkup_getState` 等函数）。
+  - `0800_appli/usr/lib/libBackupCore.so`：核心引擎（C++ 类 `CategoryTable`、`ShadowTable`、`ShadowAccesser`、`FileAccesser`、`CommonMethod`、`DetectMethod`、`PackageTable`、`ResetTable` 等）。
+  - `0800_appli/usr/lib/libBackupTable.so`：参数描述表 `DataTable` 与重置表 `ResetTable` 等数据表。
+
+---
+
+## 二、EEPROM 文件是否加密？（已反汇编证实：不做密码学加密）
+
+- 在 `libBackupCore.so` 中核查动态依赖（`DT_NEEDED`）：只有 `libsonyc.so`（索尼 C 库）、`libsonygcc_s.so.1`、`libsonysupc++.so.6`、`libsonypthread.so`。
+- 核查未定义导入符号（`UND`）：只有 `slibc_open`、`slibc_close`、`slibc_lseek`、`slibc_read`、`slibc_write`、`slibc_fsync`、`slibc_fcntl`、`mmap`、`memcmp`、`memcpy` 等常规文件与内存操作函数，**没有任何 AES/DES/SHA 等加解密算法库导入**。
+- 反汇编最底层文件读写函数 `backupFileRead`（VA `0x27F0`）与 `backupFileWrite`（VA `0x2714`）：逻辑均为 **`open` → `lseek`（定位到计算出的偏移）→ `read` / `write` → `close`**，中间没有任何 XOR、置换或密文编码步骤。
+
+**结论**：持久参数 `.bin` 文件本身不做密码学加密，参数值以原始二进制数值形式按表驱动存放。**但这绝不意味着可以直接改字节！**（见第四节防篡改与镜像机制）
+
+---
+
+## 三、参数 ID 到存储文件的映射规则（已从 libBackupTable.so / libBackupCore.so 反汇编验证）
+
+### 1. DataTable 虚表与字段映射公式
+在 `libBackupTable.so` 中，`DataTable` 的查询方法逻辑极简：
+- `getCategoryId(id)`（VA `0x2F0`）：`return id >> 24`（取最高 1 字节作为类别号 `category`）。
+- `getOffset(id)`（VA `0x2F8`）：`return (id >> 8) & 0xFFFF`（取中间 2 字节作为类别内字节偏移）。
+- `getSize(id)`（VA `0x304`）：通过内部二分查找表（记录步长 20 字节 = 5 个 uint32）查到该 `id` 对应的记录并返回 `[记录+4]` 字段（大小）。
+
+已在 `libBackupTable.so` 数据表中实地检索验证的相邻参数记录（5 个 uint32 一组，形如 `[id, size, 0, 0, 1]`）：
+
+| 参数 ID（十六进制） | 表内记录 | 对应含义（结合 main 逆向与真机测试） | 计算出的 category | 计算出的偏移 offset | 大小 |
+|---|---|---|---|---|---|
+| `0x00120000` | `[0x120000, 0x1, ...]` | 某基础参数 | `0` | `0x1200` | 1 |
+| `0x00120200` | `[0x120200, 0x1, ...]` | **`LANG_GROUP`（stgsrv 参数 165，语言组）** | `0` | `0x1202` | 1 字节 |
+| `0x00120300` | `[0x120300, 0x1, ...]` | 另一参数 | `0` | `0x1203` | 1 字节 |
+| **`0x00120400`** | **`[0x120400, 0x4, ...]`** | **语言组 1（日版 `LANG_GROUP=1`）对应的语言启用掩码**（`main` 的 `0x10D258` / `0x10D508` 用 `Bkup_read` 读取并统计 bit） | `0` | `0x1204` | **4 字节** |
+| `0x00120800` | `[0x120800, 0x4, ...]` | 语言组 2（`LANG_GROUP=2`）语言启用掩码 | `0` | `0x1208` | 4 字节 |
+| `0x00120C00` | `[0x120C00, 0x4, ...]` | 语言组 3 语言启用掩码 | `0` | `0x120C` | 4 字节 |
+| `0x00121000` | `[0x121000, 0x4, ...]` | 语言组 4（`LANG_GROUP=4`）语言启用掩码 | `0` | `0x1210` | 4 字节 |
+| `0x00121400` | `[0x121400, 0x4, ...]` | 语言组 5 / 0x88 语言启用掩码 | `0` | `0x1214` | 4 字节 |
+
+> 说明：以上“文件内偏移”由 `DataTable::getOffset` 直接换算得到；最终落到磁盘文件的偏移还需要经过 `FileAccesser` 的 `headerSize`（文件头长度）换算（`FileAccesser::read` 逻辑为 `文件读取位置 = headerSize + offset`）。不同类别（category）的 `headerSize` 在 `FileAccesser::getHeaderSize` 中分支返回，研究时尚未把所有子类（如 `FileAccesserMeasures2BattOff` 的 `getDataOffset`）的完整偏移完全核对完——这也是**不能贸然拿公式直接去改文件**的原因之一。
+
+### 2. 类别文件名表与主备/双组文件（重要发现）
+`libBackupCore.so` 字符串表中的参数文件名（位于 `/boot/factory/` 与 `/boot/backup/` 下）：
+- `factory/` 下：`Areg.bin`、`Hreg.bin`、`Asys.bin`、`Hsys.bin`、`Preg.bin`
+- `backup/` 下：`Ausr.bin`、`Husr.bin`、`Ausr2.bak`、`Husr2.bak`
+
+可以看到存在 **A 组与 H 组**两套相似命名，以及 `.bin` 与 `.bak` 备份扩展名，配合 `libBackupCore` 中 `selectDataArea`（选择数据区）、`compareMirrorData`（镜像比对）函数，表明**索尼参数存储具有多区冗余/主备镜像结构**。只改其中一个文件极易造成不同区之间不一致。
+
+---
+
+## 四、核心安全结论：为什么不能“强行硬写 EEPROM 参数文件”？
+
+以下 5 点均有真实代码或实测依据：
+
+### 1. Senser 维修协议接口受 HASP 密码保护（`error 128`）
+- `pmca` 的 `readBackup`/`writeBackup` 走的是 Senser `AdjustControl`（功能码 `0x40`，子块 `0x603`，命令 `1`/`2`/`3`）。
+- 机内处理库 `libsencore.so` 中导出了 `Regist_HaspId`、`Read_Hasp`、`Reset_Hasp` 等 HASP（服务钥匙保护）函数。
+- **真机实测**：调用 Senser `readBackup` 返回 `Senser adjust control error 128`。这属于索尼售后维修密码/保护级别限制，普通用户和开源脚本无法直接用此通道读写参数。
+
+### 2. 调试后门 `stgsrv setval` 只改运行内存，断电丢失
+- 机内 `testcmd`（11KB 小程序）只是往命名管道 `/tmp/test_fifo` 写字符串，由运行中的 `main` 主进程接收处理。
+- `main` 中 `stgsrv` 测试子命令表（文件 `0xDDCD08` 起）只有 `ver, help, setval, getval, enaval, getshm, clrvals, setvals, getvals, printvals, reset, ss, rel, id, val, tbl, paramId, exit` 共 18 项；其中 `ss` 与 `rel` 只是“显示同步状态 / 显示释放状态”，不提供直接落盘命令。
+- `setval` 后端（`main` VA `0x106DBC`）走的是向服务进程发送内部消息（构建命令号 `0x8C` 的消息结构后调发送函数），更新运行时影子参数，**不触发官方菜单提交流程**。
+- **真机实测**：`setval` 改 `LANGUAGE`（164）或 `LANG_GROUP`（165）后屏幕确实立即变化，但**拔掉电池彻底断电再开机后，参数恢复原值**（实测恢复为 `166=1, 165=1, 164=1`）。同时运行中改语言**不重载字库**，中文汉字用日文字体渲染产生大量方框。
+
+### 3. 官方备份库存在专门的“防篡改检测与保护模式”（`DetectMethod`）
+在 `libBackupCore.so` 符号表中存在完整的安全防护类 `DetectMethod`，成员函数包括：
+- `detectFalsification`（VA `0x4078`）/ `compareMirrorData`（VA `0x3F64`）：反汇编可见它会从受保护文件中读取偏移 `0x10` 起 `0x400`（1024）字节的数据块，循环多个区段与当前数据进行比对（调用比对函数）。
+- `protectionOn`（VA `0x41E0`）/ `protectionProcess`（VA `0x3F38`）：反汇编 `protectionOn` 可见它会遍历 **9 个类别**执行保护性 flush 操作、调用 `makeMirrorData` 建立保护镜像，最后设置全局保护状态标志（`setProtectionFlg`）。
+- `recoverData`（VA `0x3E88`）：从保护数据恢复受损参数。
+
+**这意味着**：如果外部强行改写参数文件导致保护镜像、受保护基准文件（如 `Preg.bin`）或主备区之间不一致，系统一旦执行防篡改检查，**轻则把参数恢复回镜像值（修改失效），重则进入保护模式锁定参数读写或触发初始化**。
+
+### 4. 影子内存（Shadow RAM）与文件不同步导致的覆盖/竞争
+- 反汇编官方写参数路径 `Bkup_write`（VA `0x894`）→ `Bkup_pwrite`（`0x83C`）→ `CommonMethod::write`（`0x1E44`）→ `CommonMethod::writeData`（`0x1CC4`）→ `BasicMethod::write`（`0x1680`）：
+  1. `Bkup_pwrite` 首先检查库初始化状态与 `DataTable` 属性（例如类别 `3`、`4` 会被直接拒绝读写返回 0）；
+  2. `BasicMethod::write` 通过 `ShadowAccesser` 的虚表方法获取地址、执行带锁/带标记的写入（`markDirty` 标记脏页），**写入的是 Shadow 影子内存，而不是直接写磁盘文件**；
+  3. 真正写磁盘由 `Bkup_flush` / `BasicMethod::flush`（`0x174C`）→ `FileAccesser`（含 `writeSafely`、`checkFlushFlg` 落盘标志检查）完成。
+- 因此，如果绕过库直接改磁盘上的 `.bin` 文件，**正在运行的系统影子内存里仍是旧值，下一次官方 flush 会直接把磁盘上的修改覆盖掉**；与正在进行的 flush 并发写同一文件还会产生文件内容竞争风险。
+
+### 5. 存在参数联动表（`PackageTable`）与出厂重置表（`ResetTable`）
+- `Bkup_init` 同时实例化了 `PackageTable`（打包/联动参数表）与 `ResetTable`（重置参数表）。部分参数修改需要成组同步更新；而相机菜单执行 `Reset`（恢复出厂）时会依据 `ResetTable` 把可重置参数恢复到出厂默认值——**即使通过某种方式写入了语言开关，Reset 后是否保持也需要专门实测，不能想当然**。
+
+---
+
+## 五、更深入的研究发现：官方 `Bkup` 库的进程内引擎架构（供后续安全研究参考）
+
+进一步反汇编 `libAppBackupApi.so` 发现，这套库的架构比“客户端-守护进程 IPC”更直接：
+
+- **`Bkup_init`（VA `0x208`）是在调用进程内部直接 `operator new` 构造出整个引擎对象树**：
+  - `CategoryTable`（`0x1F90`）、`ShadowTable`（`0x2030`）、`DataTable`（`0x1F50`）、`PackageTable`（`0x1FA0`）、`ResetTable`（`0x2040`）、`BackupSemaphoreSet`（`0x1F80`，信号量集，用于多进程/多线程加锁）；
+  - `ShadowAccesserMeasures2BattOff`（`0x1F60`）与 `FileAccesserMeasures2BattOff`（`0x1F70`）；
+  - `CommonMethod`（`0x1FE0`）与 `DetectMethod`（`0x1FB0`）；
+  - 随后调用虚方法初始化并创建 `BackupWorker` 线程（`0x10CC`）。
+- **`Bkup_read(id)`（VA `0x91C`）是 1~4 字节整数值读取包装**：内部调用 `Bkup_pread(id, &栈上变量)` 并把该 uint32 作为函数返回值返回（`main` 里正是直接拿 `r0` 当掩码值用）。
+- **`Bkup_write(id, val)`（VA `0x894`）是按值传递写入包装**：把值放在栈上后调用 `Bkup_pwrite(id, &val)`。
+- **`Bkup_flush`（VA `0xCC8`）**：包装调用 `Bkup_flush_async`（`0xBC8`，内部通过消息队列向 `BackupWorker` 投递 flush 任务并等待完成）。
+
+### 由此推导出的“理论安全”研究方向（尚未在真机写测试，仅作研究路线记录）
+相对安全的官方 API 路线应当是：**在正常相机 OS（不是精简升级模式 ramfs）的 Linux shell 下，运行一个链接官方 `libAppBackupApi.so` 的精简 ARM 程序，完整走 `Bkup_init()` → `Bkup_start()` → 官方读/写接口 → `Bkup_flush` 落盘流程**，由索尼自己的库去处理信号量加锁、影子内存更新、防篡改检查和主备镜像写入——**绝不在外部直接改 `.bin` 文件**。
+
+在考虑任何写入实验之前，必须先完成的**安全前提（缺一不可）**：
+1. **只在正常相机 OS 测试只读路径**：先验证小程序能否在 `Bkup_init`/`Bkup_start` 成功后用 `Bkup_read(0x00120400)` 和 `Bkup_read(0x00120200)` 读出与预期吻合的数值（例如组 1 掩码只有日语对应 bit 置位、`LANG_GROUP` 值为 `1`），全程不写一个字节；同时确认 `ShadowAccesser` 映射的是与 `main` 共享的物理影子内存（`/dev/mem` 映射一致性）。
+2. **确认属性可写性与保护标志**：静态核查 `libBackupTable.so` 中 `0x00120400` 对应记录的第 5 个字段（`1`）与 `DataTable` 中 `dataKind`/`PackageTable` 的含义，确认它是否属于受保护不可写项（`Bkup_pwrite` 中对类别 3、4 的拦截已验证，但是否还有其他写保护检查需继续追踪 `CommonMethod::write` 的虚表调用 `vtable+0x14` 校验函数）。
+3. **完整备份所有参数文件到电脑**：任何写测试前，把 `/boot/backup/` 和 `/boot/factory/` 下**全部文件原样只读下载到电脑留底并记录 SHA256**，确保万一异常可按原字节恢复。
+4. **验证官方 API 在参数无效/拒绝时的行为**：避免在触发 `DetectMethod` 保护后无法自行解除。
+
+> **当前结论**：由于上述前提尚未全部完成验证，本项目对外推荐的安全方案仍是**最小固件补丁放开语言菜单 + 用户通过官方菜单切换语言**（由官方菜单走正规参数提交和字库切换）。本研究笔记公开于此，作为后续安全探索的基础资料。
+
+---
+
+## 六、关键库文件哈希（便于他人核对分析的是同一版本固件）
+- 本研究基于索尼官方 `NEX-5V5_Update1112a`（内部版本 `5.00`）解包文件，路径前缀 `0800_appli/usr/lib/`。
+- 原始固件 `firmware.dat` SHA256：`409355e5afac691d0ad835a109e6ee353ead4ef8af792fc221ade336e16e5360`。
+- `main`（ARM ELF，16,024,292 字节）官方原版 SHA256：`8bf19c42261e4cd8a06a367ff752da4a6e106218eb8d556cb92a14bab5c26e96`。
+官方 Backup 三个共享库 SHA256（供核对同一版本分析目标）：
+- libAppBackupApi.so: 501658a7ad008d6e5225aea63cca63d5adbef67da1bff6ecea94cad864c1791a
+- libBackupCore.so: 662287060bd4845dbff416f60646230187c92882744027c0cf070d8b430362d6
+- libBackupTable.so: b359a0c9db6a91fbb404a23ffa99f17d2b074fdb693122ddd27bbffa57135642

@@ -28,6 +28,9 @@ Build the multi-language firmware offline: `python scripts/build_firmware.py --m
 | [NEX-5_official_original_v5.00.dat](https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/download/v1.0.0/NEX-5_official_original_v5.00.dat) | Unmodified official `5.00` (archive only; blocked by anti-downgrade on upgraded cameras) | 5.00 | `409355e5afac691d0ad835a109e6ee353ead4ef8af792fc221ade336e16e5360` |
 | [NEX-5V5_Update1112a_Sony_official_updater.exe](https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/download/v1.0.0/NEX-5V5_Update1112a_Sony_official_updater.exe) | Official Sony updater EXE (input for offline reproducer only; **cannot flash patched .dat**) | 5.00 | `f92857e0379b907a9abfa9613b33e8ca6e77ab65bbee666812cd7c75bb5a9d3a` |
 
+
+> Note on safety & design: This project does NOT overwrite raw EEPROM parameter files. On 2010 NEX-5, EEPROM backup is protected by service-password locks (HASP), shadow-RAM flushing, mirror files and an anti-tamper protection class (`DetectMethod`). Instead, minimal firmware patches unlock Sony native menus while all language switching/saving goes through Sony official UI & settings flow. See [docs/官方Bkup机制与EEPROM安全研究.md](docs/) (research notes in Chinese).
+
 ## Critical Rules
 1. **Battery must be FULL (charged in an external charger)**. NEX-5 **does NOT charge via USB**. Sony hardware `checkGuard` blocks flashing with `Low battery` before writing anything.
 2. **USB Connection mode = `Mass Storage`**, not MTP. Insert an SD card into the camera (native Windows MSC mode enumerates via drive letters).
