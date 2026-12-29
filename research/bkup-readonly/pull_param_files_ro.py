@@ -72,7 +72,7 @@ def run_shell_cmds(backend, cmd_list):
         except Exception: pass
         t.join(timeout=10)  # WAIT until thread exits completely so no background USB traffic remains!
         if t.is_alive():
-            print("[WARN] ishell thread did not exit within 10s; attempting backend cleanup...")
+            raise RuntimeError("Background shell thread still active after 10s; refusing subsequent USB PULL to prevent sequence collision.")
         time.sleep(0.3)
     return outputs
 
@@ -111,13 +111,13 @@ def on_shell(device):
                 ln = ln.strip()
                 if not ln.startswith("-"): continue  # regular files only, never directories!
                 parts = ln.split()
-                if len(parts) < 5: continue
+                if len(parts) < 6: continue
                 try:
-                    fsz = int(parts[-4]) if parts[-4].isdigit() else 0
+                    fsz = int(parts[4]) if parts[4].isdigit() else 0
                 except Exception:
                     fsz = 0
                 fn = parts[-1]
-                if fn and "/" not in fn and not fn.startswith("."):
+                if fn and "/" not in fn and not fn.startswith(".") and (fn.lower().endswith(".bin") or fn.lower().endswith(".bak")) and 0 < fsz <= 2000000:
                     to_pull.append((dir_name + "/" + fn, fsz, fn))
         # deduplicate remote paths
         seen = set()
@@ -126,22 +126,21 @@ def on_shell(device):
             if rpath not in seen:
                 seen.add(rpath)
                 uniq_pull.append((rpath, fsz, fn))
-        print("Files to PULL (regular only):", [(p, s) for p, s, _ in uniq_pull])
-        for rpath, fsz, fn in uniq_pull:
-            local_p = os.path.join(save_dir, rpath.replace("/", "_"))
-            try:
-                with open(local_p, "wb") as f:
-                    backend.readFile(rpath, f)
-                rsz = os.path.getsize(local_p)
-                print("  [PULL OK] %s -> %d bytes (expected %d) saved %s" % (rpath, rsz, fsz, local_p))
-            except Exception as e:
-                print("  [PULL ERR] %s: %s" % (rpath, e))
-        # After all PULLs (sequential), optionally reopen shell to umount cleanly (skip if risky? umount via short shell session safe since no other USB active):
         try:
+            print("Files to PULL (regular only):", [(p, s) for p, s, _ in uniq_pull])
+            for rpath, fsz, fn in uniq_pull:
+                local_p = os.path.join(save_dir, rpath.replace("/", "_"))
+                try:
+                    with open(local_p, "wb") as f:
+                        backend.readFile(rpath, f)
+                    rsz = os.path.getsize(local_p)
+                    print("  [PULL OK] %s -> %d bytes (expected %d) saved %s" % (rpath, rsz, fsz, local_p))
+                except Exception as e:
+                    print("  [PULL ERR] %s: %s" % (rpath, e))
             outs2 = run_shell_cmds(backend, ["umount /mnt1 && echo UMOUNT_OK || echo UMOUNT_FAIL"])
             for c, o in outs2: print(">>> " + c + " -> " + o.replace("\n", " ")[:120])
         except Exception as e:
-            print("Umount note:", e)
+            print("PULL/umount phase note (aborting safely without any flash write):", type(e).__name__, e)
         try:
             backend.stop()
             print("EXIT sent cleanly.")
@@ -162,6 +161,9 @@ try:
         print("Switching to updater mode (no flash write)...")
         up = SonyUpdaterCamera(dev)
         up.init()
+        f_guard = io.BytesIO(shell_fdat)
+        up.checkGuard(f_guard, len(shell_fdat))
+        print("checkGuard on 9KB shell FDAT passed (hardware handshake only, no firmware written).")
         up.switchMode()
         drv.__exit__(None, None, None)
         time.sleep(3)
