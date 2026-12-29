@@ -4,7 +4,7 @@
 
 - 🌐 English README: [README.en.md](README.en.md)
 - 📦 固件与官方底包下载页（Release v1.0.0）：[https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/tag/v1.0.0](https://github.com/terrytuqiang/sony-nex5-jp-to-zh-en/releases/tag/v1.0.0)
-- 📚 深入阅读：[原理与逆向细节](docs/%E5%8E%9F%E7%90%86%E4%B8%8E%E9%80%86%E5%90%91%E7%BB%86%E8%8A%82.md) · [刷写与驱动排错指南](docs/%E5%88%B7%E5%86%99%E4%B8%8E%E9%A9%B1%E5%8A%A8%E6%8E%92%E9%94%99%E6%8C%87%E5%8D%97.md) · [驱动说明](drivers/README-%E9%A9%B1%E5%8A%A8%E8%AF%B4%E6%98%8E.md)
+- 📚 深入阅读：[固件修改字节对照表](docs/%E5%9B%BA%E4%BB%B6%E4%BF%AE%E6%94%B9%E5%AD%97%E8%8A%82%E5%AF%B9%E7%85%A7%E8%A1%A8.md)（精确到改了哪几个字节） · [原理与逆向细节](docs/%E5%8E%9F%E7%90%86%E4%B8%8E%E9%80%86%E5%90%91%E7%BB%86%E8%8A%82.md) · [刷写与驱动排错指南](docs/%E5%88%B7%E5%86%99%E4%B8%8E%E9%A9%B1%E5%8A%A8%E6%8E%92%E9%94%99%E6%8C%87%E5%8D%97.md) · [驱动说明](drivers/README-%E9%A9%B1%E5%8A%A8%E8%AF%B4%E6%98%8E.md)
 
 ---
 
@@ -300,6 +300,7 @@ sony-nex5-jp-to-zh-en/
 ├── LICENSE                           # 原创脚本/文档 MIT 许可（含索尼版权附加说明）
 ├── SHA256SUMS.txt                    # 仓库内文件哈希清单
 ├── docs/
+│   ├── 固件修改字节对照表.md         # 精确到每个字节的修改位置、原值/新值与 ARM 指令含义表
 │   ├── 原理与逆向细节.md             # main ELF 结构、偏移、字库选择、加解密与真机 stgsrv 实测记录
 │   ├── 刷写与驱动排错指南.md         # USB PID 变化、三种驱动后端、WinUSB/libusb 排错、Senser/testcmd 等
 │   └── images/                       # 参考图片
